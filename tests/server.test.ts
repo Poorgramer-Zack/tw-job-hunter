@@ -1,8 +1,10 @@
+import fs from "node:fs";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SourceError } from "../src/company/http.js";
+import { JINA_READER_BASE } from "../src/job104/client.js";
 import {
   _deps,
   companyResearch,
@@ -13,8 +15,12 @@ import {
   youratorJobDetail,
   youratorSearch,
 } from "../src/server.js";
-import { installFakeBrowser, installOfflineCodes, loadFixture, resetJob104State } from "./job104/helpers.js";
+import { fakeResponse, installFakeFetch, installOfflineCodes, resetJob104State } from "./job104/helpers.js";
 import { FakeHTTP, FakeResponse as YouratorFakeResponse, loadYouratorFixture, loadYouratorJson, resetYouratorState } from "./yourator/helpers.js";
+
+function loadJob104TextFixture(name: string): string {
+  return fs.readFileSync(path.resolve(import.meta.dirname, "fixtures", name), "utf-8");
+}
 
 describe("mcp server", () => {
   const originalTavilyKey = process.env.TAVILY_API_KEY;
@@ -187,15 +193,7 @@ describe("mcp server", () => {
   });
 
   it("test_blocked_returns_structured_error", async () => {
-    installFakeBrowser({
-      onGoto: async (_url, page) => {
-        page.emitResponse({
-          url: "https://www.104.com.tw/job/ajax/content/8u9za",
-          status: 403,
-          body: "<html>",
-        });
-      },
-    });
+    installFakeFetch(fakeResponse({ status: 403, contentType: "text/plain", body: "blocked" }));
     const out = (await job104JobDetail({ job: "8u9za" })) as {
       error: { type: string; message: string };
     };
@@ -213,17 +211,14 @@ describe("mcp server", () => {
   });
 
   it("test_search_ok", async () => {
-    installOfflineCodes();
-    installFakeBrowser({
-      onGoto: async (_url, page) => {
-        page.emitResponse({
-          url: "https://www.104.com.tw/jobs/search/api/jobs?keyword=python",
-          jsonData: loadFixture("search.json"),
-        });
-      },
+    installOfflineCodes((call) => {
+      if (call.fullUrl.startsWith(JINA_READER_BASE)) {
+        return fakeResponse({ contentType: "text/plain", body: loadJob104TextFixture("search_jina.md") });
+      }
+      throw new Error(`unexpected: ${call.fullUrl}`);
     });
     const out = (await job104Search({ keyword: "python" })) as Record<string, unknown>;
-    expect(out.total).toBe(1001);
+    expect(out.total).toBe(787);
     expect("error" in out).toBe(false);
   });
 
@@ -245,14 +240,11 @@ describe("mcp server", () => {
   });
 
   it("test_mcp_call_tool_returns_structured_content_and_validates_enum", async () => {
-    installOfflineCodes();
-    installFakeBrowser({
-      onGoto: async (_url, page) => {
-        page.emitResponse({
-          url: "https://www.104.com.tw/jobs/search/api/jobs?keyword=python",
-          jsonData: loadFixture("search.json"),
-        });
-      },
+    installOfflineCodes((call) => {
+      if (call.fullUrl.startsWith(JINA_READER_BASE)) {
+        return fakeResponse({ contentType: "text/plain", body: loadJob104TextFixture("search_jina.md") });
+      }
+      throw new Error(`unexpected: ${call.fullUrl}`);
     });
     const server = createServer();
     const client = new Client({ name: "test-client", version: "0.0.1" });
@@ -265,10 +257,10 @@ describe("mcp server", () => {
       });
       expect(okRes.isError).not.toBe(true);
       expect(okRes.structuredContent).toBeDefined();
-      expect((okRes.structuredContent as { total: number }).total).toBe(1001);
+      expect((okRes.structuredContent as { total: number }).total).toBe(787);
       const okContent = okRes.content as Array<{ type: string; text?: string }>;
       const textBlock = okContent.find((c) => c.type === "text") as { type: "text"; text: string };
-      expect(JSON.parse(textBlock.text).total).toBe(1001);
+      expect(JSON.parse(textBlock.text).total).toBe(787);
 
       const badRes = await client.callTool({
         name: "job104_search",

@@ -67,18 +67,19 @@ export function throttle(): Promise<void> {
   return run;
 }
 
-export function parseJsonResponse(
-  status: number,
-  contentType: string,
-  body: string,
-): unknown {
-  const isJson = contentType.toLowerCase().includes("json");
+export const JINA_READER_BASE = "https://r.jina.ai/";
 
-  if (
-    status === 403 ||
-    status === 429 ||
-    (!isJson && (body.includes("challenge-platform") || body.includes("Just a moment")))
-  ) {
+function isBlockedBody(body: string): boolean {
+  return (
+    body.includes("challenge-platform") ||
+    body.includes("Just a moment") ||
+    body.includes("Performing security verification") ||
+    body.includes("為了保護您的帳號安全")
+  );
+}
+
+function assertOkStatus(status: number): void {
+  if (status === 403 || status === 429) {
     throw new Blocked104Error(`被 104 阻擋（HTTP ${status}），請稍後再試，不要連續重試`);
   }
   if (status === 404) {
@@ -87,6 +88,19 @@ export function parseJsonResponse(
   if (status >= 500) {
     throw new Network104Error(`104 伺服器錯誤（HTTP ${status}）`);
   }
+}
+
+export function parseJsonResponse(
+  status: number,
+  contentType: string,
+  body: string,
+): unknown {
+  const isJson = contentType.toLowerCase().includes("json");
+
+  if (status === 403 || status === 429 || (!isJson && isBlockedBody(body))) {
+    throw new Blocked104Error(`被 104 阻擋（HTTP ${status}），請稍後再試，不要連續重試`);
+  }
+  assertOkStatus(status);
   if (!isJson) {
     throw new Schema104Error(`104 回應不是 JSON（HTTP ${status}），回應格式可能已改變`);
   }
@@ -96,6 +110,49 @@ export function parseJsonResponse(
   } catch (err) {
     throw new Schema104Error("104 回應的 JSON 無法解析，格式可能已改變", { cause: err });
   }
+}
+
+export interface GetMarkdownOptions {
+  waitForSelector?: string;
+  timeoutSeconds?: number;
+}
+
+/** 透過 r.jina.ai 代理渲染網頁並取得 Markdown 內容（含全域節流與擋牆偵測）。 */
+export async function getMarkdown(
+  targetUrl: string,
+  options: GetMarkdownOptions = {},
+): Promise<string> {
+  await throttle();
+
+  const timeoutSec = options.timeoutSeconds ?? Math.floor(TIMEOUT_MS / 1000);
+  const headers: Record<string, string> = {
+    Accept: "text/plain",
+    "X-No-Cache": "true",
+    "X-Timeout": String(timeoutSec),
+  };
+  if (options.waitForSelector) {
+    headers["X-Wait-For-Selector"] = options.waitForSelector;
+  }
+
+  let res: Response;
+  let body: string;
+  try {
+    res = await fetch(`${JINA_READER_BASE}${targetUrl}`, {
+      headers,
+      signal: AbortSignal.timeout(Math.max(TIMEOUT_MS, timeoutSec * 1000 + 5_000)),
+      credentials: "omit",
+    });
+    body = await res.text();
+  } catch (err) {
+    const name = err instanceof Error ? err.name : "Error";
+    throw new Network104Error(`連線 104 失敗：${name}`, { cause: err });
+  }
+
+  assertOkStatus(res.status);
+  if (isBlockedBody(body)) {
+    throw new Blocked104Error(`被 104 阻擋（HTTP ${res.status}），請稍後再試，不要連續重試`);
+  }
+  return body;
 }
 
 export function _setClockForTest(nextClock?: ThrottleClock): void {

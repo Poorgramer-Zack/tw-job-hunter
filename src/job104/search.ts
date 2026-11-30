@@ -1,19 +1,16 @@
 /**
- * 104 職缺搜尋：使用者選項 -> 104 搜尋頁網址；隱藏瀏覽器攔截 JSON -> 精簡職缺清單。
+ * 104 職缺搜尋：使用者選項 -> 104 搜尋頁網址；r.jina.ai Markdown -> 精簡職缺清單。
  */
 
-import { fetchJsonViaBrowser } from "./browser.js";
-import { Schema104Error } from "./client.js";
+import { Schema104Error, getMarkdown } from "./client.js";
 import { areaCode, jobcatCode } from "./codes.js";
 
-export const SEARCH_URL = "https://www.104.com.tw/jobs/search/api/jobs";
 export const SEARCH_PAGE = "https://www.104.com.tw/jobs/search/";
 
 export const REMOTE = { full: "1", partial: "2", any: "1,2" } as const;
 export const ORDER = { relevance: 15, newest: 16, salary: 13 } as const;
 export const SALARY_TYPE = { monthly: "M", yearly: "Y" } as const;
 export const JOB_TYPE = { full_time: 1, part_time: 2 } as const;
-export const REMOTE_TYPE: Record<number, string> = { 1: "full", 2: "partial" };
 export const SUMMARY_LEN = 150;
 export const NO_UPPER_LIMIT = 9999999; // 104 用此值表示薪資無上限
 
@@ -49,10 +46,6 @@ export interface SearchResult {
   page: number | null;
   last_page: number | null;
   jobs: SearchJob[];
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
 function choice<T>(value: unknown, table: Record<string, T>, label: string): T {
@@ -131,50 +124,112 @@ export function formatSalary(low: number, high: number): string {
   return `${low}~${high}`;
 }
 
-export function formatJob(j: Record<string, unknown>): SearchJob {
-  const link = isRecord(j.link) ? j.link : null;
-  const url = typeof link?.job === "string" ? link.job : "";
-  const desc = (typeof j.description === "string" ? j.description : "").trim();
-  const salaryLow = typeof j.salaryLow === "number" ? j.salaryLow : 0;
-  const salaryHigh = typeof j.salaryHigh === "number" ? j.salaryHigh : 0;
-  const remoteWorkType = typeof j.remoteWorkType === "number" ? j.remoteWorkType : -1;
+function clipSummary(desc: string): string {
+  const trimmed = desc.trim();
+  return trimmed.slice(0, SUMMARY_LEN) + (trimmed.length > SUMMARY_LEN ? "…" : "");
+}
+
+function parseSalaryTag(card: string): {
+  salary: string;
+  salary_low: number | null;
+  salary_high: number | null;
+} {
+  const m = /\[([^\]]+)\]\((https:\/\/www\.104\.com\.tw\/jobs\/search\/\?[^)\s]+)\s*(?:"[^"]*")?\)/.exec(
+    card.match(/\[[^\]]+\]\(https:\/\/www\.104\.com\.tw\/jobs\/search\/\?[^)]*(?:sr=18|scmin=|sctp=)[^)]*\)/)?.[0] ?? "",
+  );
+  if (!m) {
+    return { salary: "面議", salary_low: null, salary_high: null };
+  }
+  const [, label, href] = m;
+  const params = new URL(href).searchParams;
+  if (params.get("sr") === "18" || label.includes("面議")) {
+    return { salary: "面議", salary_low: 0, salary_high: 0 };
+  }
+  const scmin = params.get("scmin");
+  const scmax = params.get("scmax");
+  if (scmin && /^\d+$/.test(scmin)) {
+    const low = Number(scmin);
+    const high = scmax && /^\d+$/.test(scmax) ? Number(scmax) : null;
+    return {
+      salary: formatSalary(low, high ?? 0),
+      salary_low: low,
+      salary_high: high,
+    };
+  }
+  return { salary: label.trim(), salary_low: null, salary_high: null };
+}
+
+const NOISE_LINE_RE =
+  /^(?:儲存|應徵|·|徵才行為活躍|\d+\s*(?:天內|小時前|分鐘前).*|\d{1,2}\/\d{1,2}|共\s*\d+.*)$/;
+
+function extractSummary(card: string): string {
+  const lines = card.split(/\r?\n/).map((l) => l.trim());
+  let seenMeta = false;
+  for (const line of lines) {
+    if (!line) continue;
+    if (line.includes("www.104.com.tw/jobs/search/?area=")) {
+      seenMeta = true;
+      continue;
+    }
+    if (!seenMeta) continue;
+    if (line.startsWith("[") || NOISE_LINE_RE.test(line)) continue;
+    return clipSummary(line);
+  }
+  return "";
+}
+
+function parseCard(rawCard: string): SearchJob | null {
+  const card = rawCard.replace(/\n(?:共\s*\d+\s*筆，\d+\s*頁|前往頁面)[\s\S]*$/, "");
+  const titleMatch = /^## \[([^\]]+)\]\((https:\/\/www\.104\.com\.tw\/job\/([0-9a-z]+))[^)]*\)/m.exec(card);
+  if (!titleMatch) return null;
+
+  const [, title, , jobCode] = titleMatch;
+  const compMatch = /\[([^\]]+)\]\(https:\/\/www\.104\.com\.tw\/company\/([0-9a-z]+)[^)]*\)/s.exec(card);
+  const areaMatch = /\[([^\]]+)\]\(https:\/\/www\.104\.com\.tw\/jobs\/search\/\?area=[^)]*\)/.exec(card);
+  const postedMatch = /(?:^|\n)(\d{1,2}\/\d{1,2})\s*$/m.exec(card.trim());
+  const salaryInfo = parseSalaryTag(card);
+
+  const remote = card.includes("完全遠端")
+    ? "full"
+    : card.includes("遠端工作") || card.includes("部分遠端") || card.includes("remoteWork=")
+      ? "partial"
+      : "none";
 
   return {
-    job_code: url.replace(/\/+$/, "").split("/").at(-1)?.split("?")[0] ?? "",
-    title: (j.jobName as string | undefined) ?? null,
-    company: (j.custName as string | undefined) ?? null,
-    company_code: (j.custNo as string | undefined) ?? null,
-    area: (j.jobAddrNoDesc as string | undefined) ?? null,
-    salary: formatSalary(salaryLow, salaryHigh),
-    salary_low: (j.salaryLow as number | undefined) ?? null,
-    salary_high: (j.salaryHigh as number | undefined) ?? null,
-    remote: REMOTE_TYPE[remoteWorkType] ?? "none",
-    url,
-    posted: (j.appearDate as string | undefined) ?? null,
-    summary: desc.slice(0, SUMMARY_LEN) + (desc.length > SUMMARY_LEN ? "…" : ""),
+    job_code: jobCode,
+    title: title.trim() || null,
+    company: compMatch ? compMatch[1].trim() : null,
+    company_code: compMatch ? compMatch[2] : null,
+    area: areaMatch ? areaMatch[1].trim() : null,
+    salary: salaryInfo.salary,
+    salary_low: salaryInfo.salary_low,
+    salary_high: salaryInfo.salary_high,
+    remote,
+    url: `https://www.104.com.tw/job/${jobCode}`,
+    posted: postedMatch ? postedMatch[1] : null,
+    summary: extractSummary(card),
   };
 }
 
-export function normalize(payload: unknown): SearchResult {
-  const rawData = isRecord(payload) ? payload.data : null;
-  const data = Array.isArray(rawData)
-    ? rawData
-    : isRecord(rawData) && Array.isArray(rawData.list)
-      ? rawData.list
-      : null;
-  const metadata = isRecord(payload) && isRecord(payload.metadata) ? payload.metadata : null;
-  const pag = metadata && isRecord(metadata.pagination) ? metadata.pagination : null;
+export function parseSearchMarkdown(markdown: string): SearchResult {
+  const totalMatch = /^共\s*([\d,]+)\s*筆$/m.exec(markdown);
+  const total = totalMatch ? Number(totalMatch[1].replaceAll(",", "")) : null;
 
-  if (!data || !pag) {
-    throw new Schema104Error("搜尋回應缺少 data 或 metadata.pagination，104 回應格式可能已改變");
+  const pagePair = /第\s*(\d+)\s*\/\s*(\d+)\s*頁/.exec(markdown);
+  const singlePage = /^第\s*(\d+)\s*頁$/m.exec(markdown);
+  const page = pagePair ? Number(pagePair[1]) : singlePage ? Number(singlePage[1]) : null;
+  const last_page = pagePair ? Number(pagePair[2]) : total === 0 ? 0 : null;
+
+  const jobs = markdown
+    .split(/(?=^## \[[^\]]+\]\(https:\/\/www\.104\.com\.tw\/job\/)/m)
+    .map(parseCard)
+    .filter((j): j is SearchJob => j !== null);
+
+  if (jobs.length === 0 && total === null) {
+    throw new Schema104Error("搜尋回應缺少總筆數或職缺清單，104 網頁格式可能已改變");
   }
 
-  return {
-    total: (pag.total as number | undefined) ?? null,
-    page: (pag.currentPage as number | undefined) ?? null,
-    last_page: (pag.lastPage as number | undefined) ?? null,
-    jobs: data.map((j) => formatJob(isRecord(j) ? j : {})),
-  };
+  return { total, page, last_page, jobs };
 }
 
 export function buildSearchPageUrl(params: Record<string, string | number>): string {
@@ -190,22 +245,16 @@ export function buildSearchPageUrl(params: Record<string, string | number>): str
   return url.toString();
 }
 
-export function isSearchApiUrl(responseUrl: string): boolean {
-  return responseUrl.includes("/jobs/search/api/jobs") || responseUrl.includes("/jobs/search/list");
-}
-
 export async function search(options: SearchOptions): Promise<SearchResult> {
   const params = await buildParams(options);
   const searchUrl = buildSearchPageUrl(params);
-  const payload = await fetchJsonViaBrowser(searchUrl, isSearchApiUrl, {
-    timeoutMessage: "104 搜尋 API 回應逾時",
+  const markdown = await getMarkdown(searchUrl, {
+    waitForSelector: 'a[href*="/job/"]',
   });
-  const out = normalize(payload);
-  const remote = options.remote;
-  if (remote) {
-    // 104 會在結果中塞入不符篩選的廣告職缺，這裡依遠端條件再過濾一次
-    const allowed = remote === "any" ? new Set(["full", "partial"]) : new Set([remote]);
-    out.jobs = out.jobs.filter((j) => allowed.has(j.remote));
+  const out = parseSearchMarkdown(markdown);
+  if (options.remote) {
+    // 104 會在結果中塞入不符篩選的置頂廣告職缺，這裡剔除無遠端標記的項目
+    out.jobs = out.jobs.filter((j) => j.remote !== "none");
   }
   return out;
 }

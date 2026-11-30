@@ -26,7 +26,7 @@
 
 ## 安裝
 
-需要 Node.js 20 以上。plugin 會直接執行內附的 `dist/server.js`，但因為 104 搜尋與詳情已改用 Playwright 隱藏瀏覽器（為 external 套件，未打包進單一 JS），請確保目錄內已執行 `npm install` 安裝依賴，且系統已安裝 Google Chrome（若無 Chrome，請執行 `npx playwright install chromium`）。
+需要 Node.js 20 以上。plugin 會直接執行內附的 `dist/server.js`，104 搜尋與詳情透過 `r.jina.ai` 代理渲染取得頁面內容，不需額外安裝本機瀏覽器。
 
 **方式一：Claude Code plugin（建議，免手動 clone）**
 

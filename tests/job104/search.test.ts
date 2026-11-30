@@ -1,12 +1,17 @@
+import fs from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Schema104Error } from "../../src/job104/client.js";
+import { JINA_READER_BASE, Schema104Error } from "../../src/job104/client.js";
 import * as search from "../../src/job104/search.js";
 import {
-  installFakeBrowser,
+  fakeResponse,
   installOfflineCodes,
-  loadFixture,
   resetJob104State,
 } from "./helpers.js";
+
+function loadTextFixture(name: string): string {
+  return fs.readFileSync(path.resolve(import.meta.dirname, "../fixtures", name), "utf-8");
+}
 
 beforeEach(() => {
   resetJob104State();
@@ -82,37 +87,41 @@ describe("job104 search", () => {
     await expect(search.buildParams(kw as unknown as search.SearchOptions)).rejects.toThrow(msg);
   });
 
-  it("test_normalize_fixture", () => {
-    const out = search.normalize(loadFixture("search.json"));
-    expect(out.total).toBe(1001);
+  it("test_parse_search_markdown_fixture", () => {
+    const out = search.parseSearchMarkdown(loadTextFixture("search_jina.md"));
+    expect(out.total).toBe(787);
     expect(out.page).toBe(1);
-    expect(out.last_page).toBe(150);
-    expect(out.jobs).toHaveLength(22);
-    const j = out.jobs[2];
-    expect(j.job_code).toBe("8tgv1");
-    expect(j.title).toBe("Python工程師");
-    expect(j.company).toBe("指南動力有限公司");
-    expect(j.area).toBe("台北市信義區");
-    expect(j.salary).toBe("面議");
-    expect(j.remote).toBe("none");
-    expect(j.url).toBe("https://www.104.com.tw/job/8tgv1");
-    expect(j.posted).toBe("20261109");
-    expect(new Set(Object.keys(j))).toEqual(
-      new Set([
-        "job_code",
-        "title",
-        "company",
-        "company_code",
-        "area",
-        "salary",
-        "salary_low",
-        "salary_high",
-        "remote",
-        "url",
-        "posted",
-        "summary",
-      ]),
-    );
+    expect(out.last_page).toBe(40);
+    expect(out.jobs).toHaveLength(4);
+
+    expect(out.jobs[0]).toMatchObject({
+      job_code: "8rq8q",
+      title: "AI 應用研發工程師_台達研究院(台北/南科)",
+      company: "台達電子工業股份有限公司 _DELTA ELECTRONICS INC.",
+      company_code: "fn5mtmo",
+      area: "台北市內湖區",
+      salary: "面議",
+      salary_low: 0,
+      salary_high: 0,
+      remote: "none",
+      url: "https://www.104.com.tw/job/8rq8q",
+      posted: "11/16",
+    });
+    expect(out.jobs[0].summary).toContain("Agentic AI");
+    expect(out.jobs[1].remote).toBe("partial");
+    expect(out.jobs[2]).toMatchObject({
+      job_code: "7vxdi",
+      salary: "40000~60000",
+      salary_low: 40000,
+      salary_high: 60000,
+    });
+    expect(out.jobs[3]).toMatchObject({
+      job_code: "92u2t",
+      salary: "45000以上",
+      salary_low: 45000,
+      salary_high: null,
+      remote: "partial",
+    });
     expect(out.jobs.every((x) => x.summary.length <= search.SUMMARY_LEN + 1)).toBe(true);
   });
 
@@ -123,22 +132,13 @@ describe("job104 search", () => {
     expect(search.formatSalary(80000, 9999999)).toBe("80000以上"); // 104 用 9999999 表示無上限
   });
 
-  it("test_remote_mapping", () => {
-    const base = { link: { job: "https://www.104.com.tw/job/abc1" } };
-    expect(search.formatJob({ ...base, remoteWorkType: 1 }).remote).toBe("full");
-    expect(search.formatJob({ ...base, remoteWorkType: 2 }).remote).toBe("partial");
-  });
-
   it("test_empty_result", () => {
-    const out = search.normalize({
-      data: [],
-      metadata: { pagination: { total: 0, currentPage: 1, lastPage: 0 } },
-    });
+    const out = search.parseSearchMarkdown("共 0 筆\n\n排序\n\n第 1 頁\n");
     expect(out).toEqual({ total: 0, page: 1, last_page: 0, jobs: [] });
   });
 
   it("test_schema_changed", () => {
-    expect(() => search.normalize({ items: [] })).toThrow(Schema104Error);
+    expect(() => search.parseSearchMarkdown("<html>unexpected</html>")).toThrow(Schema104Error);
   });
 
   it("test_build_search_page_url", async () => {
@@ -153,53 +153,30 @@ describe("job104 search", () => {
 
   it("test_search_end_to_end", async () => {
     vi.restoreAllMocks();
-    installOfflineCodes();
-    const browserHarness = installFakeBrowser({
-      onGoto: async (_url, page) => {
-        page.emitResponse({
-          url: `${search.SEARCH_URL}?keyword=python`,
-          jsonData: loadFixture("search.json"),
-        });
-      },
+    installOfflineCodes((call) => {
+      if (call.fullUrl.startsWith(JINA_READER_BASE)) {
+        return fakeResponse({ contentType: "text/plain", body: loadTextFixture("search_jina.md") });
+      }
+      throw new Error(`unexpected: ${call.fullUrl}`);
     });
     const out = await search.search({ keyword: "python" });
-    expect(browserHarness.gotoUrls).toHaveLength(1);
-    const navigated = new URL(browserHarness.gotoUrls[0]);
-    expect(navigated.origin + navigated.pathname).toBe(search.SEARCH_PAGE);
-    expect(navigated.searchParams.get("keyword")).toBe("python");
-    expect(out.total).toBe(1001);
-    expect(out.jobs).toHaveLength(22);
+    expect(out.total).toBe(787);
+    expect(out.jobs).toHaveLength(4);
   });
 
-  function payloadWithRemoteTypes(...remoteTypes: number[]) {
-    return {
-      data: remoteTypes.map((t, i) => ({
-        link: { job: `https://www.104.com.tw/job/j${i}` },
-        remoteWorkType: t,
-      })),
-      metadata: { pagination: { total: 9, currentPage: 1, lastPage: 1 } },
-    };
-  }
-
-  it.each<["full" | "partial" | "any", string[]]>([
-    ["full", ["full"]],
-    ["partial", ["partial"]],
-    ["any", ["full", "partial"]],
-  ])("test_remote_filter_drops_ads %s", async (remote, expected) => {
+  it("test_remote_filter_drops_non_remote_ads", async () => {
     vi.restoreAllMocks();
-    installOfflineCodes();
-    const browserHarness = installFakeBrowser({
-      onGoto: async (_url, page) => {
-        page.emitResponse({
-          url: `${search.SEARCH_URL}?keyword=python`,
-          jsonData: payloadWithRemoteTypes(0, 1, 2, 0, 1),
-        });
-      },
+    const calls = installOfflineCodes((call) => {
+      if (call.fullUrl.startsWith(JINA_READER_BASE)) {
+        return fakeResponse({ contentType: "text/plain", body: loadTextFixture("search_jina.md") });
+      }
+      throw new Error(`unexpected: ${call.fullUrl}`);
     });
-    const out = await search.search({ keyword: "python", remote });
-    const navigated = new URL(browserHarness.gotoUrls[0]);
-    expect(navigated.searchParams.get("remoteWork")).toBe(search.REMOTE[remote]);
-    expect(out.jobs.length).toBeGreaterThan(0);
-    expect(new Set(out.jobs.map((j) => j.remote))).toEqual(new Set(expected));
+    const out = await search.search({ keyword: "python", remote: "any" });
+    const jinaCall = calls.find((c) => c.fullUrl.startsWith(JINA_READER_BASE));
+    expect(jinaCall).toBeDefined();
+    const targetUrl = new URL(jinaCall!.fullUrl.slice(JINA_READER_BASE.length));
+    expect(targetUrl.searchParams.get("remoteWork")).toBe("1,2");
+    expect(out.jobs.map((j) => j.job_code)).toEqual(["95cpw", "92u2t"]);
   });
 });

@@ -118,4 +118,49 @@ describe("job104 client", () => {
     await Promise.all([client.getJson(URL), client.getJson(URL)]);
     expect(slept).toEqual([1000]);
   });
+
+  it("test_get_markdown_calls_jina_with_headers_and_returns_body", async () => {
+    const calls = installFakeFetch(
+      fakeResponse({
+        status: 200,
+        contentType: "text/plain; charset=utf-8",
+        body: "Title: 104\n\nMarkdown Content:\nhello",
+      }),
+    );
+    const md = await client.getMarkdown("https://www.104.com.tw/job/95cpw", {
+      waitForSelector: "h1",
+      timeoutSeconds: 20,
+    });
+    expect(md).toContain("Markdown Content:\nhello");
+    expect(calls[0].fullUrl).toBe("https://r.jina.ai/https://www.104.com.tw/job/95cpw");
+    expect(calls[0].headers.Accept).toBe("text/plain");
+    expect(calls[0].headers["X-No-Cache"]).toBe("true");
+    expect(calls[0].headers["X-Wait-For-Selector"]).toBe("h1");
+    expect(calls[0].headers["X-Timeout"]).toBe("20");
+    expect(calls[0].credentials).toBe("omit");
+  });
+
+  it.each([403, 429])("test_get_markdown_blocked_status %i", async (status) => {
+    installFakeFetch(fakeResponse({ status, contentType: "text/plain", body: "blocked" }));
+    await expect(client.getMarkdown(URL)).rejects.toThrow(Blocked104Error);
+  });
+
+  it.each([
+    "Title: Just a moment...\nPerforming security verification",
+    "為了保護您的帳號安全，這次的瀏覽先暫停囉",
+  ])("test_get_markdown_detects_block_page_text %s", async (body) => {
+    installFakeFetch(fakeResponse({ status: 200, contentType: "text/plain", body }));
+    await expect(client.getMarkdown(URL)).rejects.toThrow(Blocked104Error);
+  });
+
+  it("test_get_markdown_404_and_5xx_and_timeout", async () => {
+    installFakeFetch(fakeResponse({ status: 404, contentType: "text/plain", body: "not found" }));
+    await expect(client.getMarkdown(URL)).rejects.toThrow(NotFound104Error);
+
+    installFakeFetch(fakeResponse({ status: 502, contentType: "text/plain", body: "bad gw" }));
+    await expect(client.getMarkdown(URL)).rejects.toThrow(Network104Error);
+
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new DOMException("aborted", "TimeoutError"));
+    await expect(client.getMarkdown(URL)).rejects.toThrow(Network104Error);
+  });
 });
