@@ -11,6 +11,8 @@ import { Job104Error } from "./job104/client.js";
 import * as detail from "./job104/detail.js";
 import * as search from "./job104/search.js";
 import { FileNotFoundError, extractResumePdf } from "./resume/parser.js";
+import * as trackerModule from "./pipeline/tracker.js";
+import * as triageModule from "./pipeline/triage.js";
 import * as youratorDetailModule from "./yourator/detail.js";
 import * as youratorSearchModule from "./yourator/search.js";
 
@@ -21,6 +23,9 @@ export const _deps = {
   youratorDetail: youratorDetailModule.youratorJobDetail,
   researchRun: research.run,
   extractResumePdf,
+  listTracker: trackerModule.listTracker,
+  upsertTracker: trackerModule.upsertTracker,
+  triageJobs: triageModule.triageJobs,
 };
 
 export interface ToolErrorResult extends Record<string, unknown> {
@@ -227,6 +232,105 @@ export async function parseResumePdf(
   });
 }
 
+const jobTriageItemSchema = z.object({
+  source: z.enum(["104", "yourator", "other"]).nullable().optional(),
+  job_code: z.string().nullable().optional(),
+  title: z.string().nullable().optional(),
+  company: z.string().nullable().optional(),
+  area: z.string().nullable().optional(),
+  salary: z.string().nullable().optional(),
+  salary_low: z.number().nullable().optional(),
+  salary_high: z.number().nullable().optional(),
+  salary_unit: z.enum(["monthly", "yearly", "hourly"]).nullable().optional(),
+  url: z.string(),
+  external_url: z.string().nullable().optional(),
+  summary: z.string().nullable().optional(),
+});
+
+const jobTriageInputSchema = {
+  jobs: z.array(jobTriageItemSchema),
+  exclude_keywords: z.array(z.string()).nullable().default(null),
+  exclude_companies: z.array(z.string()).nullable().default(null),
+  min_monthly_salary: z.number().int().nullable().default(null),
+  exclude_negotiable: z.boolean().default(false),
+  skip_tracked: z.boolean().default(true),
+  tracker_path: z.string().nullable().default(null),
+};
+
+export interface JobTriageInput {
+  jobs: triageModule.TriageJobInput[];
+  exclude_keywords?: string[] | null;
+  exclude_companies?: string[] | null;
+  min_monthly_salary?: number | null;
+  exclude_negotiable?: boolean;
+  skip_tracked?: boolean;
+  tracker_path?: string | null;
+}
+
+export async function jobTriage(
+  args: JobTriageInput,
+): Promise<Record<string, unknown>> {
+  return _safe(async () => {
+    const res = await _deps.triageJobs({
+      jobs: args.jobs,
+      exclude_keywords: args.exclude_keywords ?? null,
+      exclude_companies: args.exclude_companies ?? null,
+      min_monthly_salary: args.min_monthly_salary ?? null,
+      exclude_negotiable: args.exclude_negotiable ?? false,
+      skip_tracked: args.skip_tracked ?? true,
+      tracker_path: args.tracker_path ?? null,
+    });
+    return res as unknown as Record<string, unknown>;
+  });
+}
+
+const jobTrackerEntrySchema = z.object({
+  job_key: z.string(),
+  company: z.string().default(""),
+  title: z.string().default(""),
+  url: z.string().default(""),
+  status: z.enum(trackerModule.TRACKER_STATUSES),
+  updated_at: z.string().optional(),
+  notes: z.string().optional(),
+});
+
+const jobTrackerInputSchema = {
+  action: z.enum(["list", "upsert"]),
+  file_path: z.string().nullable().default(null),
+  status: z.enum(trackerModule.TRACKER_STATUSES).nullable().default(null),
+  entries: z.array(jobTrackerEntrySchema).nullable().default(null),
+};
+
+export interface JobTrackerInput {
+  action: "list" | "upsert";
+  file_path?: string | null;
+  status?: trackerModule.TrackerStatus | null;
+  entries?: trackerModule.UpsertTrackerEntry[] | null;
+}
+
+export async function jobTracker(
+  args: JobTrackerInput,
+): Promise<Record<string, unknown>> {
+  return _safe(async () => {
+    if (args.action === "list") {
+      const res = await _deps.listTracker({
+        file_path: args.file_path ?? null,
+        status: args.status ?? null,
+      });
+      return res as unknown as Record<string, unknown>;
+    }
+    const entries = args.entries ?? [];
+    if (entries.length === 0) {
+      throw new Error("upsert 需要提供至少一筆 entries");
+    }
+    const res = await _deps.upsertTracker({
+      file_path: args.file_path ?? null,
+      entries,
+    });
+    return res as unknown as Record<string, unknown>;
+  });
+}
+
 const JOB104_SEARCH_DESCRIPTION = `搜尋 104 人力銀行職缺，回傳精簡清單（每頁約 20 筆）與分頁資訊。完整 JD 請用 job104_job_detail。
 
 - areas：中文地名，可多個，例如 ["台北市", "新北市板橋區"]。
@@ -273,6 +377,10 @@ const PARSE_RESUME_PDF_DESCRIPTION = `無損提取本機 PDF 履歷檔案之文�
 
 - pdf_path：本機 PDF 檔案完整路徑（例如 C:/path/to/resume.pdf）`;
 
+const JOB_TRIAGE_DESCRIPTION = `跨平台職缺去重與規則快篩（不消耗 AI 額度）：合併 104 與 Yourator 搜尋結果，自動依 job_key 與 canonical_url（優先使用 Yourator external_url）去重，並過濾記帳本已追蹤職缺、排除關鍵字、排除公司與低於目標月薪的職缺。`;
+
+const JOB_TRACKER_DESCRIPTION = `本機求職進度記帳本（Markdown 表格，預設 data/applications.md）：支援 list 查詢或 upsert 依 job_key 新增／更新投遞狀態（new / evaluated / skip / applied / interview / offer / rejected），方便跨次搜尋自動避開已看過的職缺。`;
+
 function toToolResult(data: Record<string, unknown>) {
   return {
     content: [{ type: "text" as const, text: JSON.stringify(data) }],
@@ -283,7 +391,7 @@ function toToolResult(data: Record<string, unknown>) {
 export function createServer(): McpServer {
   const server = new McpServer({
     name: "tw-job-hunter",
-    version: "0.9.2",
+    version: "1.0.0",
   });
 
   server.registerTool(
@@ -338,6 +446,24 @@ export function createServer(): McpServer {
       inputSchema: parseResumePdfInputSchema,
     },
     async (args) => toToolResult(await parseResumePdf(args)),
+  );
+
+  server.registerTool(
+    "job_triage",
+    {
+      description: JOB_TRIAGE_DESCRIPTION,
+      inputSchema: jobTriageInputSchema,
+    },
+    async (args) => toToolResult(await jobTriage(args)),
+  );
+
+  server.registerTool(
+    "job_tracker",
+    {
+      description: JOB_TRACKER_DESCRIPTION,
+      inputSchema: jobTrackerInputSchema,
+    },
+    async (args) => toToolResult(await jobTracker(args)),
   );
 
   return server;

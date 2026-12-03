@@ -14,23 +14,24 @@ description: 引導使用者完成從找工作、搜尋篩選、讀取職缺、�
 | 階段 | 使用什麼 | 完成條件 | 是否停下來問 |
 |---|---|---|---|
 | 1 搜尋 | `job104_search` 或 `yourator_search` | 取得候選清單 | 缺少平台或關鍵字才問；已提供條件則直接搜尋 |
-| 2 篩選 | 整理成表格（公司、地點、薪資、職類） | 候選清單已列出 | 是：請使用者挑選要看哪一個 |
+| 2 篩選 | `job_triage` 去重快篩後整理成表格（公司、地點、薪資、連結） | 候選清單已去重列出 | 是：請使用者挑選要看哪一個 |
 | 3 選定 | `job104_job_detail` 或 `yourator_job_detail` | 已讀到完整 JD | 是：使用者確定後才繼續 |
-| 4 適配度 | `job-fit` Skill | 分析完成 | 是：問要不要繼續研調 |
+| 4 適配度 | `job-fit` Skill，並用 `job_tracker` 記錄 `evaluated` 或 `skip` | 分析與記帳完成 | 是：問要不要繼續研調 |
 | 5 公司研調 | `company_research` | 研調結果已整理 | 是：問要不要投遞 |
 | 6 履歷調整（可選） | `resume-advisor` Skill | 履歷已調整，或使用者說不用改 | 是：問要不要改 |
 | 7 自傳撰寫（可選） | `autobiography` Skill | 自傳已定稿，或使用者說不用寫 | 是：問要不要寫或引導校正 |
-| 8 自薦信 | `cover-letter` Skill | 使用者已確認要投遞 | 產出後由使用者決定 |
+| 8 自薦信 | `cover-letter` Skill，確認投遞時用 `job_tracker` 更新狀態 | 使用者已確認要投遞 | 產出後由使用者決定 |
 
 ---
 
 ## 二、交棒與脈絡沿用規則
 
-- **履歷取得與跨階段沿用**：若使用者提供本機履歷 PDF 路徑，先呼叫 `parse_resume_pdf` 解析文字。進入後續階段時，直接**沿用**對話中已解析的履歷內容、完整 JD 與 `job-fit` 適配度結果交棒給 `resume-advisor`、`autobiography` 與 `cover-letter`，不要求使用者重複貼上。
-- **搜尋**：若使用者已明確提供平台與關鍵字，直接執行搜尋，不再重複反問；缺少平台或關鍵字時才先詢問這兩項，其餘條件需要時再補。
+- **履歷取得與跨階段沿用**：若工作目錄已有 `data/cv.md` 或 `cv.md` 可直接讀取；若使用者提供本機履歷 PDF 路徑，先呼叫 `parse_resume_pdf` 解析文字。進入後續階段時，直接**沿用**對話中已解析的履歷內容、完整 JD 與 `job-fit` 適配度結果交棒給 `resume-advisor`、`autobiography` 與 `cover-letter`，不要求使用者重複貼上。
+- **搜尋與快篩**：若使用者已明確提供平台與關鍵字，直接執行搜尋，不再重複反問；缺少平台或關鍵字時才先詢問這兩項，其餘條件需要時再補。
   - 呼叫 `job104_search` 時，遠端與特定地區要**分開搜尋**（104 同時帶 `areas` 與 `remote` 會遺漏大量遠端職缺）：若使用者要找特定地區加上遠端，拆成兩次呼叫（一次只帶 `areas`、一次只帶 `remote` 且不帶 `areas`），再依 `job_code` 合併去重整理；若純粹找遠端職缺，只帶 `remote`、不帶 `areas`。
+  - 搜尋完成後，可呼叫 `job_triage` 合併去重（含 Yourator `external_url`）、套用排除關鍵字／月薪門檻，並自動略過 `job_tracker`（預設 `data/applications.md`）中已看過的職缺；若 Yourator 職缺有 `canonical_url`（直投網址），優先一併呈現給使用者。
 - **選定**：呼叫 `job104_job_detail` 或 `yourator_job_detail`，讀取完整 JD。
-- **適配度**：交給 `job-fit` Skill。JD 可以來自職缺網址，也可以是使用者貼上的文字。
+- **適配度與記帳**：交給 `job-fit` Skill。JD 可以來自職缺網址，也可以是使用者貼上的文字。評估完成或使用者決定跳過時，呼叫 `job_tracker`（`upsert`）寫入 `evaluated` 或 `skip`，之後便不會重複推薦。
 - **公司研調**：呼叫 `company_research`，帶入公司全名（104 職缺用詳情中的公司名稱；Yourator 職缺用詳情中的 `company_legal_name`）。
 - **履歷調整（可選）**：交給 `resume-advisor` Skill，並沿用既有履歷、JD 與適配度摘要。
 - **自傳撰寫（可選）**：交給 `autobiography` Skill，並沿用既有履歷、JD 與適配度摘要。

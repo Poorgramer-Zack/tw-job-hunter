@@ -175,6 +175,7 @@ describe("yourator search", () => {
       salary_high: null,
       salary_unit: "monthly",
       url: "https://www.yourator.co/companies/ridefair/jobs/48361",
+      external_url: null,
       updated_text: "一天內更新",
       tags: [],
     });
@@ -278,5 +279,51 @@ describe("yourator search", () => {
     const partial = search.normalize(loadYouratorJson("list_remote_partial.json"), 1);
     expect(full.jobs.length).toBeGreaterThan(0);
     expect(partial.jobs.length).toBeGreaterThan(0);
+  });
+
+  it("test_extracts_external_url_and_strips_utm_only_keeping_https", () => {
+    const out = search.normalize(
+      {
+        payload: {
+          hasMore: false,
+          currentPage: 1,
+          jobs: [
+            {
+              id: 101,
+              name: "Backend",
+              path: "/companies/acme/jobs/101",
+              salary: "面議",
+              thirdPartyUrl:
+                "https://boards.greenhouse.io/acme/jobs/123?utm_source=yourator&utm_medium=ads&gh_src=keep",
+              company: { brand: "Acme", path: "/companies/acme" },
+            },
+            {
+              id: 102,
+              name: "Insecure",
+              path: "/companies/acme/jobs/102",
+              salary: "面議",
+              thirdPartyUrl: "http://example.com/job/102?utm_source=yourator",
+              company: { brand: "Acme", path: "/companies/acme" },
+            },
+            {
+              id: 103,
+              name: "Malformed",
+              path: "/companies/acme/jobs/103",
+              salary: "面議",
+              thirdPartyUrl: "not-a-url",
+              company: { brand: "Acme", path: "/companies/acme" },
+            },
+          ],
+        },
+      },
+      1,
+    );
+
+    expect(out.jobs[0].external_url).toBe(
+      "https://boards.greenhouse.io/acme/jobs/123?gh_src=keep",
+    );
+    expect(out.jobs[0].url).toBe("https://www.yourator.co/companies/acme/jobs/101");
+    expect(out.jobs[1].external_url).toBeNull();
+    expect(out.jobs[2].external_url).toBeNull();
   });
 });

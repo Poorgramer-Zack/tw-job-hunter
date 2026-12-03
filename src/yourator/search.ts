@@ -57,6 +57,7 @@ export interface YouratorSearchJob {
   salary_high: number | null;
   salary_unit: SalaryUnit | null;
   url: string;
+  external_url: string | null;
   updated_text: string | null;
   tags: string[];
 }
@@ -177,10 +178,29 @@ export function parseSalaryText(raw: string): {
   };
 }
 
+/** 只保留 https 的外部直投網址，並移除 utm_* 追蹤參數。 */
+function extractExternalUrl(rawValue: unknown): string | null {
+  const raw = typeof rawValue === "string" ? rawValue.trim() : "";
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "https:") return null;
+    for (const key of [...parsed.searchParams.keys()]) {
+      if (key.toLowerCase().startsWith("utm_")) {
+        parsed.searchParams.delete(key);
+      }
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
 export function formatJob(j: Record<string, unknown>): YouratorSearchJob {
   const company = isRecord(j.company) ? j.company : null;
   const rawPath = typeof j.path === "string" ? j.path : "";
   const url = rawPath ? (rawPath.startsWith("http") ? rawPath : `${BASE}${rawPath}`) : "";
+  const external_url = extractExternalUrl(j.thirdPartyUrl);
   const id = j.id !== undefined && j.id !== null ? String(j.id) : "";
   const salary = typeof j.salary === "string" ? j.salary : "";
   const parsedSalary = parseSalaryText(salary);
@@ -199,6 +219,7 @@ export function formatJob(j: Record<string, unknown>): YouratorSearchJob {
     salary_high: parsedSalary.salary_high,
     salary_unit: parsedSalary.salary_unit,
     url,
+    external_url,
     updated_text: typeof j.lastActiveAt === "string" ? j.lastActiveAt : null,
     tags,
   };

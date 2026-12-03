@@ -10,8 +10,10 @@
 |---|---|
 | `job104_search` (MCP) | 搜尋 104 職缺，回傳精簡清單（每頁約 20 筆）與分頁資訊 |
 | `job104_job_detail` (MCP) | 讀取單一 104 職缺的完整內容：JD、薪資、工作條件、應徵條件、福利 |
-| `yourator_search` (MCP) | 搜尋 Yourator 職缺，回傳精簡清單（每頁 20 筆）與 `has_more`（無總筆數） |
+| `yourator_search` (MCP) | 搜尋 Yourator 職缺，回傳精簡清單（每頁 20 筆、含 `external_url` 直投網址）與 `has_more`（無總筆數） |
 | `yourator_job_detail` (MCP) | 讀取單一 Yourator 職缺完整內容、遠端工作與面試型態，以及公司法定名稱 |
+| `job_triage` (MCP) | 跨平台職缺去重與規則快篩（不花 AI 額度）：合併 104 / Yourator 結果、依 `job_key` 與 `canonical_url` 去重，並過濾記帳本已看過或不符合關鍵字／月薪條件的職缺 |
+| `job_tracker` (MCP) | 本機求職進度記帳本（預設 `data/applications.md`）：支援 `list` / `upsert` 紀錄投遞與評估狀態，避免跨次搜尋重複推薦 |
 | `company_research` (MCP) | 公司研調：經濟部登記資料 + GoodJob / 天眼通 / 面試趣口碑，只給事實不給評分 |
 | `parse_resume_pdf` (MCP) | 本機 PDF 履歷無損解析：高保真提取文字、分頁與章節結構，支援中文字元修復 |
 | `job-fit` (Skill) | 比對履歷與 JD（104／Yourator 網址，或任何平台貼上的 JD 文字），列出硬性條件、契合點、缺口與推測事項；不輸出分數 |
@@ -261,11 +263,12 @@ claude mcp add tw-job-hunter -- node /path/to/tw-job-hunter/dist/server.js
 
 ```
 src/
-  server.ts          # MCP server：註冊 6 個工具與優雅關閉瀏覽器，錯誤轉成結構化結果
+  server.ts          # MCP server：註冊 8 個工具與優雅關閉，錯誤轉成結構化結果
   opencode-plugin.ts # OpenCode v2 + v1 雙入口 plugin
   pi-extension.ts    # Pi extension 入口
-  job104/            # 104：browser（Playwright 隱藏瀏覽器攔截）、client（節流、代碼表與錯誤分類）、codes（地區/職類代碼）、search、detail
-  yourator/          # Yourator：codes（地區/職類代碼）、search、detail（共用 company/http.ts 節流）
+  job104/            # 104：client（節流、代碼表、r.jina.ai 代理與錯誤分類）、codes（地區/職類代碼）、search、detail
+  yourator/          # Yourator：codes（地區/職類代碼）、search（含 external_url）、detail（共用 company/http.ts 節流）
+  pipeline/          # 求職流水線：tracker（data/applications.md 本機記帳本）、triage（跨平台去重與規則快篩）
   company/           # 公司研調：research 是入口，各來源一個模組
     http.ts          #   共用 HTTP 層（逾時、錯誤分類、每來源 2 秒間隔）與 graphql helper
     registry.ts      #   經濟部商工登記

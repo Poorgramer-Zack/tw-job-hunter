@@ -32,8 +32,8 @@ describe("plugin manifest", () => {
     expect(raw.description).toContain("Yourator");
   });
 
-  it("test_manifest_version_is_0_9_2", () => {
+  it("test_manifest_version_is_1_0_0", () => {
     const raw = JSON.parse(fs.readFileSync(MANIFEST, "utf-8"));
-    expect(raw.version).toBe("0.9.2");
+    expect(raw.version).toBe("1.0.0");
   });
 });

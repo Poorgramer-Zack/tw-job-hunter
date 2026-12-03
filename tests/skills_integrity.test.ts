@@ -370,6 +370,12 @@ describe("job-hunt-flow skill", () => {
     expect(content).toContain("分開搜尋");
     expect(content).toContain("job_code");
   });
+
+  it("test_job_hunt_flow_uses_triage_and_tracker", () => {
+    const content = fs.readFileSync(file, "utf-8");
+    expect(content).toContain("job_triage");
+    expect(content).toContain("job_tracker");
+  });
 });
 
 describe("skills boundary and privacy", () => {

@@ -54,7 +54,7 @@ describe("mcp server", () => {
 
   it("test_tools_registered", async () => {
     const tools = await listRegisteredTools();
-    expect(tools).toHaveLength(6);
+    expect(tools).toHaveLength(8);
     expect(new Set(tools.map((t) => t.name))).toEqual(
       new Set([
         "job104_search",
@@ -63,6 +63,8 @@ describe("mcp server", () => {
         "yourator_job_detail",
         "company_research",
         "parse_resume_pdf",
+        "job_triage",
+        "job_tracker",
       ]),
     );
     expect(tools.map((t) => t.name)).not.toContain("analyze_job_fit");
@@ -311,5 +313,73 @@ describe("mcp server", () => {
       error: { type: string };
     };
     expect(badOut.error.type).toBe("invalid_input");
+  });
+
+  it("test_job_triage_and_job_tracker_mcp_tools", async () => {
+    const os = await import("node:os");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tjh-mcp-tracker-"));
+    const trackerPath = path.join(tmpDir, "applications.md");
+
+    const server = createServer();
+    const client = new Client({ name: "test-client", version: "0.0.1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      const upsertRes = await client.callTool({
+        name: "job_tracker",
+        arguments: {
+          action: "upsert",
+          file_path: trackerPath,
+          entries: [
+            {
+              job_key: "104:seen1",
+              company: "Seen Co",
+              title: "Backend",
+              url: "https://www.104.com.tw/job/seen1",
+              status: "skip",
+            },
+          ],
+        },
+      });
+      expect(upsertRes.isError).not.toBe(true);
+      expect((upsertRes.structuredContent as { added: number }).added).toBe(1);
+
+      const triageRes = await client.callTool({
+        name: "job_triage",
+        arguments: {
+          tracker_path: trackerPath,
+          exclude_keywords: ["實習"],
+          jobs: [
+            {
+              source: "104",
+              job_code: "seen1",
+              title: "Backend",
+              company: "Seen Co",
+              url: "https://www.104.com.tw/job/seen1",
+            },
+            {
+              source: "yourator",
+              job_code: "99",
+              title: "Senior Node.js Engineer",
+              company: "Fresh Co",
+              url: "https://www.yourator.co/companies/fresh/jobs/99",
+              external_url: "https://fresh.example/jobs/99",
+            },
+          ],
+        },
+      });
+      expect(triageRes.isError).not.toBe(true);
+      const triageData = triageRes.structuredContent as {
+        kept: Array<{ job_key: string; canonical_url: string }>;
+        summary: { tracked: number; kept: number };
+      };
+      expect(triageData.summary.tracked).toBe(1);
+      expect(triageData.summary.kept).toBe(1);
+      expect(triageData.kept[0].job_key).toBe("yourator:99");
+      expect(triageData.kept[0].canonical_url).toBe("https://fresh.example/jobs/99");
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
